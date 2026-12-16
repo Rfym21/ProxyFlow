@@ -105,7 +105,10 @@ jobs:
           echo "docker pull ghcr.io/${{ steps.project-info.outputs.REPO_OWNER }}/${{ steps.project-info.outputs.PROJECT_NAME }}:${{ steps.project-info.outputs.TAG }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "# Run container" >> $GITHUB_STEP_SUMMARY
-          echo "docker run -p 8282:8282 -v \$(pwd)/proxy.txt:/app/config/proxy.txt ghcr.io/${{ steps.project-info.outputs.REPO_OWNER }}/${{ steps.project-info.outputs.PROJECT_NAME }}:latest" >> $GITHUB_STEP_SUMMARY
+          echo 'mkdir -p data' >> $GITHUB_STEP_SUMMARY
+          echo "docker run --rm -v \$(pwd)/data:/app/data ghcr.io/${{ steps.project-info.outputs.REPO_OWNER }}/${{ steps.project-info.outputs.PROJECT_NAME }}:latest ./main init" >> $GITHUB_STEP_SUMMARY
+          echo '# Read data/proxyflow.db.bootstrap-key-* locally; open http://127.0.0.1:8281 and import proxies.' >> $GITHUB_STEP_SUMMARY
+          echo "docker run -d -p 8280:8280 -p 127.0.0.1:8281:8281 -v \$(pwd)/data:/app/data ghcr.io/${{ steps.project-info.outputs.REPO_OWNER }}/${{ steps.project-info.outputs.PROJECT_NAME }}:latest" >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
 
       - name: Build success notification

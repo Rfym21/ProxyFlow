@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/rfym21/ProxyFlow/internal/config"
+	"github.com/rfym21/ProxyFlow/internal/storage"
 	"io"
 	"net"
 	"net/http"
@@ -42,23 +44,14 @@ type HttpBinResponse struct {
 	Origin string `json:"origin"`
 }
 
-// Get environment variable or default value
-func getEnv(key, defaultValue string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return defaultValue
-}
-
-// Load configuration from environment variables
+// Load explicitly supplied SQLite settings, including the proxy authentication.
 func loadConfig() TestConfig {
-	return TestConfig{
-		ProxyHost: getEnv("PROXY_HOST", "127.0.0.1"),
-		ProxyPort: getEnv("PROXY_PORT", "8282"),
-		Username:  os.Getenv("AUTH_USERNAME"),
-		Password:  os.Getenv("AUTH_PASSWORD"),
-		Timeout:   30 * time.Second,
+	cfg, err := storage.ReadSettingsFile(config.DatabasePath())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
+	return TestConfig{ProxyHost: "127.0.0.1", ProxyPort: cfg.ProxyPort, Username: cfg.AuthUsername, Password: cfg.AuthPassword, Timeout: time.Duration(cfg.RequestTimeoutSeconds) * time.Second}
 }
 
 // Build proxy URL with authentication if provided
@@ -162,16 +155,8 @@ func showHelp() {
 	fmt.Println("  go run test-proxy.go")
 	fmt.Println("  or compile and run: ./test-proxy")
 	fmt.Println()
-	fmt.Println("Environment Variables:")
-	fmt.Println("  PROXY_HOST        Proxy host address (default: 127.0.0.1)")
-	fmt.Println("  PROXY_PORT        Proxy port (default: 8282)")
-	fmt.Println("  AUTH_USERNAME     Authentication username")
-	fmt.Println("  AUTH_PASSWORD     Authentication password")
-	fmt.Println()
-	fmt.Println("Examples:")
-	fmt.Println("  go run test-proxy.go")
-	fmt.Println("  PROXY_PORT=8080 go run test-proxy.go")
-	fmt.Println("  AUTH_USERNAME=admin AUTH_PASSWORD=123456 go run test-proxy.go")
+	fmt.Println("PROXY_DB selects the SQLite database; port and authentication come from stored settings.")
+	fmt.Println("Example: PROXY_DB=data/proxyflow.db go run scripts/test-proxy.go")
 }
 
 func main() {
@@ -188,7 +173,7 @@ func main() {
 	fmt.Println()
 	fmt.Println("=== ProxyFlow Connectivity Test ===")
 	fmt.Printf("Proxy Address: %s:%s\n", config.ProxyHost, config.ProxyPort)
-	
+
 	if config.Username != "" {
 		fmt.Printf("Authentication: %s\n", config.Username)
 	} else {
@@ -214,7 +199,7 @@ func main() {
 	httpsTestURL := "https://httpbin.org/ip"
 
 	var results []TestResult
-	
+
 	// HTTP测试
 	fmt.Println("🌐 Running HTTP test...")
 	httpResult := testHTTP(proxyURL, httpTestURL, config.Timeout)
@@ -233,7 +218,7 @@ func main() {
 	// 统计结果
 	var passed, total int
 	total = len(results)
-	
+
 	fmt.Println("📊 === Test Results Summary ===")
 	for _, result := range results {
 		if result.Success {
@@ -263,7 +248,7 @@ func main() {
 		fmt.Println()
 		fmt.Println("🔧 Troubleshooting steps:")
 		fmt.Println("1. 🚀 Ensure ProxyFlow service is running")
-		fmt.Println("2. 📝 Check if proxy.txt contains valid proxies")
+		fmt.Println("2. 📝 Check the SQLite proxy list in the management console")
 		fmt.Println("3. 🔐 Verify proxy server authentication credentials")
 		fmt.Printf("4. 🛡️  Ensure firewall allows port %s\n", config.ProxyPort)
 		fmt.Println("5. 🌐 Check network connection and DNS resolution")

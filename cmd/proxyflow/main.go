@@ -1,97 +1,114 @@
 package main
 
 import (
+	"context"
+	"database/sql"
+	"errors"
+	"flag"
+	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
-	"github.com/joho/godotenv"
 	"github.com/rfym21/ProxyFlow/internal/api"
 	"github.com/rfym21/ProxyFlow/internal/config"
 	"github.com/rfym21/ProxyFlow/internal/pool"
 	"github.com/rfym21/ProxyFlow/internal/server"
+	"github.com/rfym21/ProxyFlow/internal/storage"
 )
 
-// main 程序入口点，负责初始化配置、创建代理池和启动服务器。
 func main() {
-	// 加载环境变量
-	if err := godotenv.Load(); err != nil {
-		log.Printf("警告: 未找到 .env 文件: %v", err)
+	if err := run(os.Args[1:]); err != nil {
+		log.Print(err)
+		os.Exit(1)
 	}
-
-	// 加载配置
-	cfg := config.Load()
-	log.Printf("启动 ProxyFlow，配置信息: 端口=%s (HTTP/SOCKS5 统一入口), 代理文件=%s, 远程列表=%d 个, MaxIdleConns=%d, MaxIdleConnsPerHost=%d",
-		cfg.ProxyPort, cfg.ProxyFile, len(cfg.ProxyURLs), cfg.MaxIdleConns, cfg.MaxIdleConnsPerHost)
-
-	// 创建代理池（合并本地文件与远程列表，自动启动热重载与定时刷新）
-	proxyPool, err := pool.NewPoolWithOptions(pool.Options{
-		Files:           cfg.ProxyFiles,
-		URLs:            cfg.ProxyURLs,
-		URLInterval:     cfg.ProxyURLInterval,
-		FailureFilename: cfg.FailureProxyFile,
-	})
+}
+func run(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "init", "migrate-legacy":
+			return initialize(args[0], args[1:])
+		case "configure":
+			return configure(args[1:])
+		case "healthcheck":
+			return healthcheck(args[1:])
+		case "help", "--help", "-h":
+			printHelp()
+			return nil
+		}
+	}
+	flags := flag.NewFlagSet("proxyflow", flag.ContinueOnError)
+	path := flags.String("db", config.DatabasePath(), "SQLite path (otherwise PROXY_DB or data/proxyflow.db)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	db, err := storage.Open(*path)
 	if err != nil {
-		log.Fatalf("创建代理池失败: %v", err)
+		return err
 	}
-
-	// 创建代理服务器
-	proxyServer := server.NewServer(proxyPool, cfg.RequestTimeout, cfg.MaxIdleConns, cfg.MaxIdleConnsPerHost, cfg.MaxRetryCount, cfg.AuthUsername, cfg.AuthPassword, cfg.AccessLog)
-
-	// 创建 API 服务器（如果启用）
+	cfg, _, err := db.Settings()
+	if err != nil {
+		db.Close()
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("数据库尚未初始化；请先运行 proxyflow init（无公开初始化接口）")
+		}
+		return err
+	}
+	if err = cfg.Validate(); err != nil {
+		db.Close()
+		return fmt.Errorf("invalid stored settings: %w", err)
+	}
+	proxyPool, err := pool.NewPoolWithOptions(pool.Options{ExistingStore: db, PersistedSettings: true})
+	if err != nil {
+		return err
+	}
+	proxyServer := server.NewServer(proxyPool, time.Duration(cfg.RequestTimeoutSeconds)*time.Second, cfg.MaxIdleConns, cfg.MaxIdleConnsPerHost, cfg.MaxRetryCount, cfg.AuthUsername, cfg.AuthPassword, cfg.AccessLog)
 	var apiServer *api.Server
+	apiErrors := make(chan error, 1)
 	if cfg.APIEnabled {
 		apiServer = api.NewServer(proxyPool, cfg.APIKey, cfg.CheckURL, cfg.CheckRetry)
+		apiServer.SetRuntimeSettings(cfg)
 		go func() {
-			log.Printf("API 服务已启用，密钥认证: %v", cfg.APIKey != "")
-			if err := apiServer.Start(cfg.APIPort); err != nil {
-				log.Printf("API 服务器关闭: %v", err)
+			if err := apiServer.Start(cfg.APIPort); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, context.Canceled) {
+				apiErrors <- fmt.Errorf("API listener: %w", err)
+				proxyServer.Shutdown()
 			}
 		}()
 	}
-
-	// 设置优雅关闭
-	setupGracefulShutdown(proxyServer, proxyPool, apiServer)
-
-	// 启动代理服务器（HTTP/SOCKS5 统一入口）
-	log.Printf("ProxyFlow 已准备就绪，开始处理请求")
-	if err := proxyServer.Start(cfg.ProxyPort); err != nil {
-		log.Printf("服务器关闭: %v", err)
-	}
-}
-
-// setupGracefulShutdown 设置优雅关闭处理。
-//
-// 监听系统中断信号（SIGINT、SIGTERM），在接收到信号时
-// 执行优雅的服务关闭流程。
-//
-// 参数：
-//   - proxyServer: 代理服务器实例
-//   - proxyPool: 代理池实例
-//   - apiServer: API 服务器实例（可为 nil）
-func setupGracefulShutdown(proxyServer *server.Server, proxyPool *pool.Pool, apiServer *api.Server) {
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
-
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	stopped := make(chan struct{})
 	go func() {
-		<-c
-		log.Println("收到关闭信号，正在关闭 ProxyFlow...")
-
-		// 关闭 API 服务器
-		if apiServer != nil {
-			if err := apiServer.Shutdown(); err != nil {
-				log.Printf("关闭 API 服务器时出错: %v", err)
-			}
+		select {
+		case <-ctx.Done():
+			proxyServer.Shutdown()
+		case <-stopped:
 		}
-
-		// 关闭代理池（停止文件监听）
-		proxyPool.Close()
-
-		// 关闭代理服务器
-		if err := proxyServer.Shutdown(); err != nil {
-			log.Printf("关闭服务器时出错: %v", err)
-		}
-		os.Exit(0)
 	}()
+	log.Printf("ProxyFlow: SQLite=%s, proxy=:%s, API enabled=%v", db.Path, cfg.ProxyPort, cfg.APIEnabled)
+	proxyErr := proxyServer.Start(cfg.ProxyPort)
+	close(stopped)
+	if apiServer != nil {
+		if err = apiServer.Shutdown(); err != nil {
+			log.Printf("关闭 API: %v", err)
+		}
+	}
+	proxyServer.Shutdown()
+	proxyPool.Close()
+	select {
+	case err := <-apiErrors:
+		return err
+	default:
+	}
+	if proxyErr != nil && !errors.Is(proxyErr, net.ErrClosed) {
+		return fmt.Errorf("proxy listener: %w", proxyErr)
+	}
+	return nil
+}
+func printHelp() {
+	fmt.Println("proxyflow init [--settings FILE] [--db FILE]\nproxyflow migrate-legacy --legacy-env FILE [--db FILE]\nproxyflow [--db FILE]\nproxyflow configure --settings FILE [--db FILE]\nproxyflow healthcheck [--check-proxy] [--db FILE]\n仅 PROXY_DB 是运行配置环境变量。其余设置保存在 SQLite。初始化生成的密钥仅写入私有引导文件。")
 }

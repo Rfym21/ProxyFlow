@@ -140,7 +140,7 @@ func (c *Client) getClient(proxy models.ProxyInfo) *http.Client {
 	// key 必须包含协议与认证信息：住宅代理常以「同一 host:port + 不同 username」
 	// 区分出口，若仅用 Host 作 key，后续不同凭据的代理会复用首个 client，
 	// 导致其认证头被固化、出口 IP 永远停在第一个，轮换失效。
-	proxyKey := fmt.Sprintf("%s://%s:%s@%s", proxy.URL.Scheme, proxy.Username, proxy.Password, proxy.Host)
+	proxyKey := models.FormatURL(proxy)
 
 	// 先尝试读锁获取现有客户端
 	c.clientsMux.RLock()
@@ -198,8 +198,11 @@ func (c *Client) createHTTPClient(proxyInfo models.ProxyInfo) *http.Client {
 	}
 
 	// 添加认证信息
-	if proxyInfo.Username != "" {
+	if proxyInfo.Username != "" || (proxyInfo.URL != nil && proxyInfo.URL.User != nil) {
 		proxyURL.User = url.UserPassword(proxyInfo.Username, proxyInfo.Password)
+		if proxyInfo.URL != nil {
+			proxyURL.User = proxyInfo.URL.User
+		}
 	}
 
 	// 创建传输层配置
@@ -220,7 +223,7 @@ func (c *Client) createHTTPClient(proxyInfo models.ProxyInfo) *http.Client {
 
 	// 如果需要认证，包一层添加Proxy-Authorization
 	var rt http.RoundTripper = transport
-	if proxyInfo.Username != "" {
+	if proxyInfo.Username != "" || (proxyInfo.URL != nil && proxyInfo.URL.User != nil) {
 		authValue := auth.EncodeBasicAuth(proxyInfo.Username, proxyInfo.Password)
 		rt = &proxyAuthTransport{base: transport, proxyAuth: authValue}
 	}
@@ -241,7 +244,7 @@ func (c *Client) createHTTPClient(proxyInfo models.ProxyInfo) *http.Client {
 func (c *Client) createSOCKS5Client(proxyInfo models.ProxyInfo) *http.Client {
 	// 配置 SOCKS5 认证
 	var socks5Auth *proxy.Auth
-	if proxyInfo.Username != "" {
+	if proxyInfo.Username != "" || (proxyInfo.URL != nil && proxyInfo.URL.User != nil) {
 		socks5Auth = &proxy.Auth{
 			User:     proxyInfo.Username,
 			Password: proxyInfo.Password,

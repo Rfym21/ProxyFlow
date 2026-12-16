@@ -1,40 +1,12 @@
-version: '3.8'
-
 services:
   proxy-flow:
     image: ghcr.io/rfym21/proxy-flow:latest
     container_name: proxy-flow
     ports:
-      - "8280:8280"   # HTTP/SOCKS5 统一端口
-      - "8281:8281"   # API 服务端口（可选）
+      - "8280:8280"
+      - "127.0.0.1:8281:8281" # authenticated management; align after DB port changes
     volumes:
-      # 挂载数据目录（proxy.txt 与 failure-proxy.txt 放在其中）
-      # 必须挂载目录而非单个文件：单文件 bind mount 下宿主机的修改
-      # 不会触发容器内的 inotify 事件，代理文件热重载会失效
-      - ./data:/app/data
+      - ./data:/app/data # persist DB, WAL and SHM together
     environment:
-      # ==================== 代理服务配置 ====================
-      - PROXY_PORT=8280
-      # 本地代理文件，逗号分隔可配多个：/app/data/cn.txt,/app/data/us.txt
-      - PROXY_FILE=/app/data/proxy.txt
-      # 远程代理列表地址，逗号分隔可配多个，留空表示不使用
-      - PROXY_URLS=
-      # 远程列表刷新间隔（秒），0 表示只在启动时拉取一次
-      - PROXY_URL_INTERVAL=300
-      - FAILURE_PROXY_FILE=/app/data/failure-proxy.txt
-      - MAX_IDLE_CONNS=1000
-      - MAX_IDLE_CONNS_PER_HOST=100
-      - MAX_RETRY_COUNT=3
-      - REQUEST_TIMEOUT=30
-      # 认证配置（可选，留空则无认证，HTTP和SOCKS5共用）
-      - AUTH_USERNAME=
-      - AUTH_PASSWORD=
-      # 访问日志（设为 false 关闭每连接/每请求日志）
-      - ACCESS_LOG=true
-      # ==================== API 服务配置 ====================
-      - API_ENABLED=false
-      - API_PORT=8281
-      - API_KEY=
-      - CHECK_URL=https://www.google.com
-      - CHECK_RETRY=5
+      PROXY_DB: /app/data/proxyflow.db
     restart: unless-stopped

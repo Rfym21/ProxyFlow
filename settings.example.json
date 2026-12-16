@@ -1,0 +1,15 @@
+{
+  "proxyPort": "8280",
+  "apiEnabled": true,
+  "apiPort": "8281",
+  "authUsername": "",
+  "maxIdleConns": 1000,
+  "maxIdleConnsPerHost": 100,
+  "maxRetryCount": 3,
+  "requestTimeoutSeconds": 30,
+  "accessLog": true,
+  "proxyURLs": [],
+  "proxyURLIntervalSeconds": 300,
+  "checkURL": "https://www.google.com",
+  "checkRetry": 5
+}

@@ -17,7 +17,8 @@ services:
       net.ipv6.conf.all.forwarding: "1"
       net.ipv6.conf.all.accept_ra: "2"
     ports:
-      - "${PROXY_BIND_IP:-127.0.0.1}:8280:8280"
+      - "127.0.0.1:8280:8280"
+      - "127.0.0.1:8281:8281" # management shares the WARP namespace
     environment:
       WARP_SLEEP: "2"
       GOST_ARGS: "-L :1080"
@@ -49,31 +50,10 @@ services:
     volumes:
       - ./data:/app/data
     environment:
-      PROXY_PORT: "8280"
-      PROXY_FILE: /app/data/proxy.txt
-      PROXY_URLS: ""
-      PROXY_URL_INTERVAL: "300"
-      FAILURE_PROXY_FILE: /app/data/failure-proxy.txt
-      MAX_IDLE_CONNS: "1000"
-      MAX_IDLE_CONNS_PER_HOST: "100"
-      MAX_RETRY_COUNT: "3"
-      REQUEST_TIMEOUT: "30"
-      AUTH_USERNAME: "${PROXYFLOW_AUTH_USERNAME:-}"
-      AUTH_PASSWORD: "${PROXYFLOW_AUTH_PASSWORD:-}"
-      ACCESS_LOG: "true"
-      API_ENABLED: "true"
-      API_PORT: "8281"
-      API_KEY: ""
-      CHECK_URL: https://www.cloudflare.com/cdn-cgi/trace
-      CHECK_RETRY: "5"
+      PROXY_DB: /app/data/proxyflow.db
     healthcheck:
-      # Check a proxy from proxy.txt through the WARP-backed network namespace.
-      test:
-        - CMD-SHELL
-        - >-
-          wget -qO-
-          'http://127.0.0.1:8281/api/get-proxy?number=1&check=true'
-          | grep -q '"valid":true'
+      # Checks a stored proxy through WARP. check=true persistently evicts failures.
+      test: ["CMD", "./main", "healthcheck", "--check-proxy"]
       interval: 60s
       timeout: 60s
       retries: 3

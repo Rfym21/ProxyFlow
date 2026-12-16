@@ -40,3 +40,28 @@ go.work.sum
 proxy.txt
 failure-proxy.txt
 test-proxy.txt
+.bce-tool/
+
+# 前端依赖与构建产物(由 web/ 源码构建生成)
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+internal/frontend/dist/*
+!internal/frontend/dist/.gitkeep
+
+# SQLite runtime state, including custom database paths
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Synthetic schema-3 upgrade fixture created with the legacy storage API.
+!/internal/storage/testdata/unsafe-schema3.db
+
+*.bootstrap-key*

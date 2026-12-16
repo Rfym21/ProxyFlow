@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -50,13 +51,18 @@ const (
 // 代理服务器核心实现，支持HTTP、HTTPS和SOCKS5流量代理。
 // 同一端口自动识别协议类型，提供认证、连接池管理和上游代理负载均衡等功能。
 type Server struct {
-	pool            *pool.Pool     // 代理池
-	client          *client.Client // HTTP客户端
-	timeout         time.Duration  // 请求超时时间
-	authUsername    string         // 认证用户名
-	authPassword    string         // 认证密码
-	accessLog       bool           // 是否输出访问日志
-	listener        net.Listener   // TCP监听器
+	lifecycleMu  sync.Mutex
+	connections  map[net.Conn]struct{}
+	workers      sync.WaitGroup
+	stopping     bool
+	closeOnce    sync.Once
+	pool         *pool.Pool     // 代理池
+	client       *client.Client // HTTP客户端
+	timeout      time.Duration  // 请求超时时间
+	authUsername string         // 认证用户名
+	authPassword string         // 认证密码
+	accessLog    bool           // 是否输出访问日志
+	listener     net.Listener   // TCP监听器
 }
 
 // NewServer 创建新的代理服务器实例。
@@ -75,6 +81,7 @@ type Server struct {
 //   - *Server: 配置完成的代理服务器实例
 func NewServer(proxyPool *pool.Pool, timeout time.Duration, maxIdleConns, maxIdleConnsPerHost, maxRetryCount int, authUsername, authPassword string, accessLog bool) *Server {
 	return &Server{
+		connections:  make(map[net.Conn]struct{}),
 		pool:         proxyPool,
 		client:       client.NewClient(proxyPool, timeout, maxIdleConns, maxIdleConnsPerHost, maxRetryCount),
 		timeout:      timeout,
@@ -114,7 +121,14 @@ func (s *Server) Start(port string) error {
 	if err != nil {
 		return err
 	}
+	s.lifecycleMu.Lock()
+	if s.stopping {
+		s.lifecycleMu.Unlock()
+		listener.Close()
+		return net.ErrClosed
+	}
 	s.listener = listener
+	s.lifecycleMu.Unlock()
 
 	log.Printf("代理服务器正在端口 %s 上启动 (HTTP/SOCKS5 统一入口)", port)
 	log.Printf("使用 %d 个代理进行轮询", s.pool.Size())
@@ -126,7 +140,20 @@ func (s *Server) Start(port string) error {
 			return err
 		}
 
-		go s.handleConnectionWithProtocolDetect(conn)
+		s.lifecycleMu.Lock()
+		if s.stopping {
+			s.lifecycleMu.Unlock()
+			conn.Close()
+			return net.ErrClosed
+		}
+		s.connections[conn] = struct{}{}
+		s.workers.Add(1)
+		s.lifecycleMu.Unlock()
+		go func() {
+			defer s.workers.Done()
+			defer func() { s.lifecycleMu.Lock(); delete(s.connections, conn); s.lifecycleMu.Unlock() }()
+			s.handleConnectionWithProtocolDetect(conn)
+		}()
 	}
 }
 
@@ -195,19 +222,19 @@ func (s *Server) handleConnectionWithReader(conn net.Conn, reader *bufio.Reader)
 // 返回值：
 //   - error: 关闭过程中的错误，成功时为nil
 func (s *Server) Shutdown() error {
-	log.Printf("正在关闭代理服务器...")
-
-	// 关闭TCP监听器
-	if s.listener != nil {
-		if err := s.listener.Close(); err != nil {
-			log.Printf("关闭监听器时出错: %v", err)
+	s.closeOnce.Do(func() {
+		s.lifecycleMu.Lock()
+		s.stopping = true
+		if s.listener != nil {
+			s.listener.Close()
 		}
-	}
-
-	// 清理HTTP客户端连接池
-	s.client.Close()
-
-	log.Printf("代理服务器已成功关闭")
+		for conn := range s.connections {
+			conn.Close()
+		}
+		s.lifecycleMu.Unlock()
+		s.workers.Wait()
+		s.client.Close()
+	})
 	return nil
 }
 
@@ -482,7 +509,7 @@ func (s *Server) connectThroughHTTPProxy(destAddr string, proxyInfo models.Proxy
 	connectReq += "Content-Length: 0\r\n"
 
 	// 添加代理认证
-	if proxyInfo.Username != "" {
+	if proxyInfo.Username != "" || (proxyInfo.URL != nil && proxyInfo.URL.User != nil) {
 		authValue := auth.EncodeBasicAuth(proxyInfo.Username, proxyInfo.Password)
 		authHeader := fmt.Sprintf("Proxy-Authorization: %s\r\n", authValue)
 		connectReq += authHeader
@@ -526,7 +553,7 @@ func (s *Server) connectThroughHTTPProxy(destAddr string, proxyInfo models.Proxy
 func (s *Server) connectThroughSOCKS5(destAddr string, proxyInfo models.ProxyInfo) (net.Conn, error) {
 	// 配置 SOCKS5 认证
 	var socks5Auth *proxy.Auth
-	if proxyInfo.Username != "" {
+	if proxyInfo.Username != "" || (proxyInfo.URL != nil && proxyInfo.URL.User != nil) {
 		socks5Auth = &proxy.Auth{
 			User:     proxyInfo.Username,
 			Password: proxyInfo.Password,

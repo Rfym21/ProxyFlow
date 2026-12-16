@@ -53,6 +53,20 @@ jobs:
           go-version: '1.24'
           cache: false
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build embedded web assets
+        run: |
+          npm ci --prefix web --no-audit --no-fund
+          npm run build --prefix web
+          mkdir -p internal/frontend/dist
+          cp -R web/dist/. internal/frontend/dist/
+
       # Step 5: 清理和准备构建环境
       - name: Clean build environment
         run: |
@@ -74,22 +88,22 @@ jobs:
           mkdir -p build
 
           # Windows x86 (32-bit)
-          GOOS=windows GOARCH=386 go build -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-windows-x86.exe ./cmd/proxyflow
+          GOOS=windows GOARCH=386 CGO_ENABLED=0 go build -tags embedweb -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-windows-x86.exe ./cmd/proxyflow
 
           # Windows x64 (64-bit)
-          GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-windows-x64.exe ./cmd/proxyflow
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags embedweb -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-windows-x64.exe ./cmd/proxyflow
 
           # macOS AMD64
-          GOOS=darwin GOARCH=amd64 go build -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-macos-amd64 ./cmd/proxyflow
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -tags embedweb -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-macos-amd64 ./cmd/proxyflow
 
           # macOS ARM64
-          GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-macos-arm64 ./cmd/proxyflow
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -tags embedweb -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-macos-arm64 ./cmd/proxyflow
 
           # Linux AMD64
-          GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-linux-amd64 ./cmd/proxyflow
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -tags embedweb -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-linux-amd64 ./cmd/proxyflow
 
           # Linux ARM64
-          GOOS=linux GOARCH=arm64 go build -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-linux-arm64 ./cmd/proxyflow
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags embedweb -ldflags "-s -w" -o build/${PROJECT_NAME}-${VERSION}-linux-arm64 ./cmd/proxyflow
 
           echo "📋 Build completed. Files created:"
           ls -la build/
