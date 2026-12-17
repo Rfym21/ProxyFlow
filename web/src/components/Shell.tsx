@@ -42,6 +42,15 @@ const NAV_ITEMS = [
     ),
   },
   {
+    to: '/extract',
+    label: 'API 提取',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="w-[18px] h-[18px]">
+        <path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" />
+      </svg>
+    ),
+  },
+  {
     to: '/transfer',
     label: '导入导出',
     icon: (
@@ -58,6 +67,7 @@ const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/': { title: '概览', subtitle: '代理池运行状态一览' },
   '/proxies': { title: '代理管理', subtitle: '测活、单个测试与代理列表' },
   '/regions': { title: '区域筛选', subtitle: '按出口国家或地区筛选代理' },
+  '/extract': { title: 'API 提取', subtitle: '生成提取链接，按轮询顺序获取上游代理地址' },
   '/transfer': { title: '导入导出', subtitle: '批量导入代理或导出当前列表' },
 }
 
@@ -151,7 +161,7 @@ export default function Shell({ onLogout, token }: ShellProps) {
               </NavLink>
             ))}
           </nav>
-          {token && <button onClick={onLogout} className="md:hidden btn-ghost !py-1.5 !text-[12px]">退出登录</button>}
+          {token && <button onClick={onLogout} className="md:hidden! btn-ghost !py-1.5 !text-[12px]">退出登录</button>}
         </header>
 
         <Outlet />

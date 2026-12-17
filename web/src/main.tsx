@@ -9,6 +9,7 @@ import ProxiesPage from './pages/Proxies'
 import RegionsPage from './pages/Regions'
 import SettingsPage from './pages/Settings'
 import TransferPage from './pages/Transfer'
+import ExtractPage from './pages/Extract'
 
 export default function App() {
   const [token, setToken] = useState<string>(() => localStorage.getItem('pf_api_key') || '')
@@ -114,6 +115,7 @@ export default function App() {
             <Route path="/regions" element={<RegionsPage token={token} />} />
             <Route path="/settings" element={<SettingsPage token={token} onKeyChange={handleKeyRotation} getSessionGeneration={() => sessionGeneration.current} />} />
             <Route path="/transfer" element={<TransferPage token={token} />} />
+            <Route path="/extract" element={<ExtractPage token={token} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>
