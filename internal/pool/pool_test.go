@@ -3,8 +3,6 @@ package pool
 import (
 	"context"
 	"fmt"
-	"github.com/rfym21/ProxyFlow/internal/models"
-	"github.com/rfym21/ProxyFlow/internal/storage"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +12,50 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/rfym21/ProxyFlow/internal/models"
+	"github.com/rfym21/ProxyFlow/internal/storage"
 )
+
+func TestCandidatesForCountryUsesPersistedGeoAndActiveState(t *testing.T) {
+	p, err := NewPoolWithOptions(Options{DatabasePath: filepath.Join(t.TempDir(), "pool.db"), DisableLegacy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err = p.ImportProxies("", "http://us-a.example:80\nhttp://jp.example:80\nhttp://us-b.example:80\n", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, proxy := range p.Snapshot() {
+		country := "JP"
+		if strings.HasPrefix(proxy.Host, "us-") {
+			country = "US"
+		}
+		if err = p.Storage().PutGeo(context.Background(), models.FormatURL(proxy), &models.GeoResult{Country: country}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	candidates, err := p.CandidatesForCountry("us")
+	if err != nil || len(candidates) != 2 {
+		t.Fatalf("US candidates = %d, %v", len(candidates), err)
+	}
+	for _, proxy := range candidates {
+		if !strings.HasPrefix(proxy.Host, "us-") {
+			t.Fatalf("country filter returned %s", proxy.Host)
+		}
+	}
+	if err = p.MarkFailed(models.FormatURL(candidates[0])); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err = p.CandidatesForCountry("US")
+	if err != nil || len(candidates) != 1 || !strings.HasPrefix(candidates[0].Host, "us-") {
+		t.Fatalf("failed proxy remained in country candidates: %+v, %v", candidates, err)
+	}
+	if candidates, err = p.CandidatesForCountry("CA"); err != nil || len(candidates) != 0 {
+		t.Fatalf("unknown country candidates = %d, %v", len(candidates), err)
+	}
+}
 
 func TestRemoteSourcesRemainIndependentAndSurviveOfflineRestart(t *testing.T) {
 	var a, b atomic.Value

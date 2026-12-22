@@ -160,6 +160,29 @@ func (p *Pool) Size() int { return p.store.Size() }
 // Snapshot returns a copy suitable for background work.
 func (p *Pool) Snapshot() []models.ProxyInfo { return p.store.Snapshot() }
 
+// CandidatesForCountry returns a round-robin ordered set of active proxies.
+// An empty country keeps the normal whole-pool behavior.  A country selector
+// reads the latest persisted geo results so it takes effect as soon as a probe
+// commits, while failed or deleted proxies remain excluded by active_proxies.
+func (p *Pool) CandidatesForCountry(country string) ([]models.ProxyInfo, error) {
+	candidates, err := p.store.SnapshotByCountry(country)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) < 2 {
+		if len(candidates) == 1 {
+			p.current.Add(1)
+		}
+		return candidates, nil
+	}
+	start := p.current.Add(1) - 1
+	ordered := make([]models.ProxyInfo, len(candidates))
+	for i := range candidates {
+		ordered[i] = candidates[(start+uint64(i))%uint64(len(candidates))]
+	}
+	return ordered, nil
+}
+
 // GetProxy finds the full URL identity in the committed active pool.
 func (p *Pool) GetProxy(raw string) (models.ProxyInfo, bool) {
 	for _, v := range p.Snapshot() {

@@ -285,6 +285,64 @@ func (s *Store) Snapshot() []models.ProxyInfo {
 	return append([]models.ProxyInfo{}, (*v)...)
 }
 
+// SnapshotByCountry returns the active routing rows whose persisted exit
+// country matches the requested ISO-3166 alpha-2 code.
+//
+// Region results are stored separately from the routing snapshot, so this
+// query intentionally reads SQLite on each selection.  That keeps a newly
+// completed geo probe available to country-scoped clients without waiting for
+// a proxy import or state change to rebuild the snapshot.
+func (s *Store) SnapshotByCountry(country string) ([]models.ProxyInfo, error) {
+	country = strings.ToUpper(strings.TrimSpace(country))
+	if country == "" {
+		return s.Snapshot(), nil
+	}
+	tx, err := s.reads.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var blocked int
+	if err := tx.QueryRow("SELECT coalesce(max(value),0) FROM meta WHERE key IN ('legacy_failure_audit_required','schema_guard')").Scan(&blocked); err != nil {
+		return nil, err
+	}
+	if blocked != 0 {
+		return []models.ProxyInfo{}, nil
+	}
+	rows, err := tx.Query(`SELECT p.id,p.url,p.source,p.revision
+		FROM active_proxies p
+		JOIN proxy_results r ON r.proxy_id=p.id
+		WHERE r.country=?
+		ORDER BY p.source_priority,p.source_position,p.id`, country)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]models.ProxyInfo, 0)
+	for rows.Next() {
+		var id, revision int64
+		var raw, source string
+		if err := rows.Scan(&id, &raw, &source, &revision); err != nil {
+			return nil, err
+		}
+		p, err := models.ParseProxy(raw)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt proxy row %d", id)
+		}
+		p.ID = id
+		p.Revision = revision
+		p.Source = source
+		result = append(result, *p)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // Size reports the committed active pool size.
 func (s *Store) Size() int { return len(*s.snapshot.Load()) }
 

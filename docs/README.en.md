@@ -39,6 +39,8 @@ The authenticated Settings page and GET/PUT /api/settings manage configuration. 
 | proxyURLs, proxyURLIntervalSeconds | Live; 0 means one fetch on startup/change, empty list disables all |
 | checkURL, checkRetry | Restart |
 
+Entry authentication usernames can select an exit country. When `authUsername` is `admin`, clients can authenticate to either the HTTP proxy or SOCKS5 entry with `admin-us` or `admin-US` and the configured password. Those connections use only active proxies whose persisted geo result is US. Plain `admin` keeps whole-pool rotation. The suffix must contain two ASCII letters and is matched against persisted country codes. Proxies without a measured country and requests with no matching country are rejected instead of falling back to another country. Run proxy checks first to populate exit regions.
+
 Ports are 1–65535 and must differ while API is enabled. Connection limits are 0–1000000, retries 1–100, timeout 1–3600 seconds, subscription interval 0–86400 seconds; check/subscription URLs must use HTTP(S). API keys must contain 1–4096 bytes of printable ASCII without leading or trailing whitespace. Control characters, DEL and non-ASCII values are rejected before saving so browser requests and HTTP headers can transport the exact key. The page distinguishes persisted changes from restart-required changes; the marker clears once the new process uses them.
 
 Example partial update (omitted fields are retained):

@@ -298,18 +298,27 @@ func (s *Server) handleConnectTCP(conn net.Conn, reader *bufio.Reader, firstLine
 		}
 	}
 
-	// 检查认证
-	if !s.checkAuthTCP(conn, authHeader) {
+	// 检查认证，并读取可选的地区选择器。
+	country, ok := s.checkAuthTCPWithCountry(conn, authHeader)
+	if !ok {
 		return
 	}
 
-	// 尝试通过代理连接
+	// 只从指定国家的候选代理中尝试连接。
+	candidates, err := s.pool.CandidatesForCountry(country)
+	if err != nil {
+		log.Printf("读取代理地区失败: %v", err)
+		conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+		return
+	}
+	if len(candidates) == 0 {
+		conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+		return
+	}
 	var upstreamConn net.Conn
-	var err error
 
-	// 尝试通过代理连接
-	for i := 0; i < s.pool.Size(); i++ {
-		proxy := s.pool.NextProxy()
+	// 尝试通过代理连接。
+	for _, proxy := range candidates {
 		upstreamConn, err = s.connectThroughProxy(destAddr, proxy)
 		if err == nil {
 			s.logAccess("CONNECT %s -> 代理: %s", destAddr, s.formatProxyURL(proxy))
@@ -391,8 +400,9 @@ func (s *Server) handleHTTPTCP(conn net.Conn, reader *bufio.Reader, firstLine st
 		}
 	}
 
-	// 检查认证
-	if !s.checkAuthTCP(conn, authHeader) {
+	// 检查认证，并读取可选的地区选择器。
+	country, ok := s.checkAuthTCPWithCountry(conn, authHeader)
+	if !ok {
 		return
 	}
 
@@ -422,7 +432,7 @@ func (s *Server) handleHTTPTCP(conn net.Conn, reader *bufio.Reader, firstLine st
 	}
 
 	// 通过代理发送请求
-	resp, usedProxy, err := s.client.Do(req)
+	resp, usedProxy, err := s.client.DoWithCountry(req, country)
 	if err == nil {
 		s.logAccess("%s %s -> 代理: %s", method, url, s.formatProxyURL(usedProxy))
 	}
@@ -587,43 +597,80 @@ func (s *Server) copyData(dst io.Writer, src io.Reader) {
 	io.Copy(dst, src)
 }
 
-// checkAuthTCP 检查TCP连接的代理认证。
-//
-// 验证客户端提供的认证凭据是否正确。如果未配置认证，
-// 则跳过验证。认证失败时发送407响应。
-//
-// 参数：
-//   - conn: 客户端连接
-//   - authHeader: 认证头字符串
-//
-// 返回值：
-//   - bool: 认证是否通过
+// checkAuthTCP 检查TCP连接的代理认证，保留原有的布尔返回接口。
 func (s *Server) checkAuthTCP(conn net.Conn, authHeader string) bool {
+	_, ok := s.checkAuthTCPWithCountry(conn, authHeader)
+	return ok
+}
+
+// checkAuthTCPWithCountry 检查TCP连接的代理认证，并返回可选的地区选择器。
+//
+// 入口用户名可以使用“配置用户名-国家代码”的形式，例如配置用户名为
+// admin 时，admin-us 会在密码正确的前提下只选择出口国家为 US 的代理。
+// 未配置认证时返回空选择器，保持原有的全池轮询行为。认证失败时发送407响应。
+//
+// 返回值中的 country 为空表示不限制国家。
+func (s *Server) checkAuthTCPWithCountry(conn net.Conn, authHeader string) (country string, ok bool) {
 	// 如果没有设置认证，则跳过检查
 	if s.authUsername == "" && s.authPassword == "" {
-		return true
+		return "", true
 	}
 
 	// 检查是否有认证头
 	if authHeader == "" {
 		s.sendAuthRequiredTCP(conn)
-		return false
+		return "", false
 	}
 
 	// 解析Basic认证
 	username, password, err := auth.DecodeBasicAuth(authHeader)
 	if err != nil {
 		s.sendAuthRequiredTCP(conn)
-		return false
+		return "", false
 	}
 
-	// 验证用户名和密码
-	if username != s.authUsername || password != s.authPassword {
+	country, ok = s.authenticateClient(username, password)
+	if !ok {
 		s.sendAuthRequiredTCP(conn)
-		return false
+		return "", false
 	}
 
-	return true
+	return country, true
+}
+
+// authenticateClient validates the configured entry credentials and extracts
+// an optional country suffix from the username.
+func (s *Server) authenticateClient(username, password string) (string, bool) {
+	if s.authUsername == "" && s.authPassword == "" {
+		return "", true
+	}
+	if password != s.authPassword {
+		return "", false
+	}
+	if username == s.authUsername {
+		return "", true
+	}
+	prefix := s.authUsername + "-"
+	if s.authUsername == "" || !strings.HasPrefix(username, prefix) {
+		return "", false
+	}
+	country, ok := normalizeCountrySelector(strings.TrimPrefix(username, prefix))
+	if !ok {
+		return "", false
+	}
+	return country, true
+}
+
+func normalizeCountrySelector(raw string) (string, bool) {
+	if len(raw) != 2 {
+		return "", false
+	}
+	for i := 0; i < len(raw); i++ {
+		if (raw[i] < 'a' || raw[i] > 'z') && (raw[i] < 'A' || raw[i] > 'Z') {
+			return "", false
+		}
+	}
+	return strings.ToUpper(raw), true
 }
 
 // sendAuthRequiredTCP 发送TCP认证要求响应。
@@ -707,8 +754,11 @@ func (s *Server) handleSOCKS5WithReader(conn net.Conn, reader *bufio.Reader) {
 	conn.Write([]byte{socks5Version, selectedMethod})
 
 	// 3. 用户名密码认证（如果需要）
+	country := ""
 	if selectedMethod == socks5AuthPassword {
-		if !s.handleSOCKS5AuthWithReader(conn, reader) {
+		var ok bool
+		country, ok = s.handleSOCKS5AuthWithReaderWithCountry(conn, reader)
+		if !ok {
 			return
 		}
 	}
@@ -739,11 +789,20 @@ func (s *Server) handleSOCKS5WithReader(conn net.Conn, reader *bufio.Reader) {
 		return
 	}
 
-	// 6. 通过代理池连接到目标
+	// 6. 只从指定国家的候选代理中连接到目标
+	candidates, err := s.pool.CandidatesForCountry(country)
+	if err != nil {
+		log.Printf("读取代理地区失败: %v", err)
+		s.sendSOCKS5Reply(conn, socks5ReplyFailure, nil)
+		return
+	}
+	if len(candidates) == 0 {
+		s.sendSOCKS5Reply(conn, socks5ReplyFailure, nil)
+		return
+	}
 	var upstreamConn net.Conn
 
-	for i := 0; i < s.pool.Size(); i++ {
-		proxyInfo := s.pool.NextProxy()
+	for _, proxyInfo := range candidates {
 		upstreamConn, err = s.connectThroughProxy(destAddr, proxyInfo)
 		if err == nil {
 			s.logAccess("SOCKS5 CONNECT %s -> 代理: %s", destAddr, s.formatProxyURL(proxyInfo))
@@ -766,52 +825,59 @@ func (s *Server) handleSOCKS5WithReader(conn net.Conn, reader *bufio.Reader) {
 	s.copyData(conn, upstreamConn)
 }
 
-// handleSOCKS5AuthWithReader 处理 SOCKS5 用户名密码认证（使用reader）。
+// handleSOCKS5AuthWithReader 保留原有的布尔返回接口。
+func (s *Server) handleSOCKS5AuthWithReader(conn net.Conn, reader *bufio.Reader) bool {
+	_, ok := s.handleSOCKS5AuthWithReaderWithCountry(conn, reader)
+	return ok
+}
+
+// handleSOCKS5AuthWithReaderWithCountry 处理 SOCKS5 用户名密码认证（使用reader）。
 //
 // 参数：
 //   - conn: 客户端连接
 //   - reader: 缓冲读取器
 //
 // 返回值：
+//   - string: 可选的地区选择器
 //   - bool: 认证是否成功
-func (s *Server) handleSOCKS5AuthWithReader(conn net.Conn, reader *bufio.Reader) bool {
+func (s *Server) handleSOCKS5AuthWithReaderWithCountry(conn net.Conn, reader *bufio.Reader) (string, bool) {
 	// 格式: VER | ULEN | UNAME | PLEN | PASSWD
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(reader, header); err != nil {
-		return false
+		return "", false
 	}
 
 	// 认证子协商版本应为 0x01
 	if header[0] != 0x01 {
 		conn.Write([]byte{0x01, 0x01}) // 认证失败
-		return false
+		return "", false
 	}
 
 	usernameLen := int(header[1])
 	username := make([]byte, usernameLen)
 	if _, err := io.ReadFull(reader, username); err != nil {
-		return false
+		return "", false
 	}
 
 	passwordLenBuf := make([]byte, 1)
 	if _, err := io.ReadFull(reader, passwordLenBuf); err != nil {
-		return false
+		return "", false
 	}
 
 	passwordLen := int(passwordLenBuf[0])
 	password := make([]byte, passwordLen)
 	if _, err := io.ReadFull(reader, password); err != nil {
-		return false
+		return "", false
 	}
 
-	// 验证用户名密码
-	if string(username) == s.authUsername && string(password) == s.authPassword {
+	// 验证用户名密码，并解析可选的地区选择器。
+	if country, ok := s.authenticateClient(string(username), string(password)); ok {
 		conn.Write([]byte{0x01, 0x00}) // 认证成功
-		return true
+		return country, true
 	}
 
 	conn.Write([]byte{0x01, 0x01}) // 认证失败
-	return false
+	return "", false
 }
 
 // parseSOCKS5AddressWithReader 解析 SOCKS5 目标地址（使用reader）。
@@ -935,8 +1001,11 @@ func (s *Server) handleSOCKS5(conn net.Conn) {
 	conn.Write([]byte{socks5Version, selectedMethod})
 
 	// 3. 用户名密码认证（如果需要）
+	country := ""
 	if selectedMethod == socks5AuthPassword {
-		if !s.handleSOCKS5Auth(conn) {
+		var ok bool
+		country, ok = s.handleSOCKS5AuthWithCountry(conn)
+		if !ok {
 			return
 		}
 	}
@@ -967,11 +1036,20 @@ func (s *Server) handleSOCKS5(conn net.Conn) {
 		return
 	}
 
-	// 6. 通过代理池连接到目标
+	// 6. 只从指定国家的候选代理中连接到目标
+	candidates, err := s.pool.CandidatesForCountry(country)
+	if err != nil {
+		log.Printf("读取代理地区失败: %v", err)
+		s.sendSOCKS5Reply(conn, socks5ReplyFailure, nil)
+		return
+	}
+	if len(candidates) == 0 {
+		s.sendSOCKS5Reply(conn, socks5ReplyFailure, nil)
+		return
+	}
 	var upstreamConn net.Conn
 
-	for i := 0; i < s.pool.Size(); i++ {
-		proxyInfo := s.pool.NextProxy()
+	for _, proxyInfo := range candidates {
 		upstreamConn, err = s.connectThroughProxy(destAddr, proxyInfo)
 		if err == nil {
 			s.logAccess("SOCKS5 CONNECT %s -> 代理: %s", destAddr, s.formatProxyURL(proxyInfo))
@@ -994,51 +1072,58 @@ func (s *Server) handleSOCKS5(conn net.Conn) {
 	s.copyData(conn, upstreamConn)
 }
 
-// handleSOCKS5Auth 处理 SOCKS5 用户名密码认证。
+// handleSOCKS5Auth 保留原有的布尔返回接口。
+func (s *Server) handleSOCKS5Auth(conn net.Conn) bool {
+	_, ok := s.handleSOCKS5AuthWithCountry(conn)
+	return ok
+}
+
+// handleSOCKS5AuthWithCountry 处理 SOCKS5 用户名密码认证。
 //
 // 参数：
 //   - conn: 客户端连接
 //
 // 返回值：
+//   - string: 可选的地区选择器
 //   - bool: 认证是否成功
-func (s *Server) handleSOCKS5Auth(conn net.Conn) bool {
+func (s *Server) handleSOCKS5AuthWithCountry(conn net.Conn) (string, bool) {
 	// 格式: VER | ULEN | UNAME | PLEN | PASSWD
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(conn, header); err != nil {
-		return false
+		return "", false
 	}
 
 	// 认证子协商版本应为 0x01
 	if header[0] != 0x01 {
 		conn.Write([]byte{0x01, 0x01}) // 认证失败
-		return false
+		return "", false
 	}
 
 	usernameLen := int(header[1])
 	username := make([]byte, usernameLen)
 	if _, err := io.ReadFull(conn, username); err != nil {
-		return false
+		return "", false
 	}
 
 	passwordLenBuf := make([]byte, 1)
 	if _, err := io.ReadFull(conn, passwordLenBuf); err != nil {
-		return false
+		return "", false
 	}
 
 	passwordLen := int(passwordLenBuf[0])
 	password := make([]byte, passwordLen)
 	if _, err := io.ReadFull(conn, password); err != nil {
-		return false
+		return "", false
 	}
 
-	// 验证用户名密码
-	if string(username) == s.authUsername && string(password) == s.authPassword {
+	// 验证用户名密码，并解析可选的地区选择器。
+	if country, ok := s.authenticateClient(string(username), string(password)); ok {
 		conn.Write([]byte{0x01, 0x00}) // 认证成功
-		return true
+		return country, true
 	}
 
 	conn.Write([]byte{0x01, 0x01}) // 认证失败
-	return false
+	return "", false
 }
 
 // parseSOCKS5Address 解析 SOCKS5 目标地址。

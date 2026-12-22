@@ -94,20 +94,38 @@ func NewClient(proxyPool *pool.Pool, timeout time.Duration, maxIdleConns, maxIdl
 //   - models.ProxyInfo: 成功使用的代理服务器信息
 //   - error: 请求执行错误，成功时为nil
 func (c *Client) Do(req *http.Request) (*http.Response, models.ProxyInfo, error) {
-	if c.pool.Size() == 0 {
+	return c.do(req, "")
+}
+
+// DoWithCountry sends an HTTP request through proxies whose persisted exit
+// country matches country.  An empty country preserves the ordinary whole-pool
+// round robin behavior.
+func (c *Client) DoWithCountry(req *http.Request, country string) (*http.Response, models.ProxyInfo, error) {
+	return c.do(req, country)
+}
+
+func (c *Client) do(req *http.Request, country string) (*http.Response, models.ProxyInfo, error) {
+	candidates, err := c.pool.CandidatesForCountry(country)
+	if err != nil {
+		return nil, models.ProxyInfo{}, fmt.Errorf("读取代理地区失败: %v", err)
+	}
+	if len(candidates) == 0 {
+		if country != "" {
+			return nil, models.ProxyInfo{}, fmt.Errorf("没有可用的 %s 国家代理", country)
+		}
 		return nil, models.ProxyInfo{}, fmt.Errorf("没有可用的代理")
 	}
 
-	// 计算实际重试次数：取maxRetryCount和代理池大小的较小值
+	// 计算实际重试次数：取 maxRetryCount 和候选代理数量的较小值。
 	maxRetries := c.maxRetryCount
-	if c.pool.Size() < maxRetries {
-		maxRetries = c.pool.Size()
+	if len(candidates) < maxRetries {
+		maxRetries = len(candidates)
 	}
 
-	// 尝试指定次数的代理
+	// 尝试指定次数的代理。
 	var lastErr error
 	for i := 0; i < maxRetries; i++ {
-		proxy := c.pool.NextProxy()
+		proxy := candidates[i]
 		if proxy.Host == "" {
 			continue
 		}
